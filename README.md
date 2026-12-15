@@ -1,88 +1,102 @@
-# recon-statement 
+# recon-statement
 
-![tests](https://github.com/deebamir/recon-statement/actions/workflows/tests.yml/badge.svg)
+[![tests](https://github.com/deebamir/recon-statement/actions/workflows/tests.yml/badge.svg)](https://github.com/deebamir/recon-statement/actions/workflows/tests.yml)
 
-Python tool that matches bank statement lines to cashbook lines and produces the formal **bank reconciliation statement** used in UK and US accounting, proving the difference is nil.
+A small Python tool that matches bank statement lines to cashbook lines and produces the formal **bank reconciliation statement**, proving the difference is nil.
 
-> **Status: early development (v0.1.0 in progress).** Only the project foundations are built so far. See the status table below. All data in this project is **mock data**, clearly labelled, with no real bank or company information.
+> All data in this repo is **mock data** with planted errors. No real company or bank is involved.
 
 ## The problem
 
-Most open-source reconciliation tools only match rows, and are tied to one ERP or one country. An accountant also needs the formal statement at the end: the cashbook balance adjusted for items the bank has recorded, the bank balance adjusted for timing items, and proof that the two adjusted balances agree.
+At month end the cashbook balance and the bank statement balance rarely agree. Finding out why is slow, manual work in Excel. This tool does the matching, explains what is left over, suggests the correcting journals and shows the books and the bank agreeing.
 
-## What it will do
+## What it does
 
-1. **Statement generator:** build the two-sided reconciliation statement, flag any difference, and export to Excel with a sign-off block (prepared by, reviewed by, date). A config switch picks UK terms (unpresented cheques, outstanding lodgements) or US terms (outstanding checks, deposits in transit).
-2. **Batch payment matcher:** find which ledger lines add up to one bank total (BACS runs, payroll, ACH batches), within a date window and with a safety cap so it stays fast.
-3. **Exception triage:** classify unmatched items (timing difference, missing bank charge, possible duplicate, transposed digits, reversed sign), suggest a journal entry, and report the ageing of unreconciled items.
+1. **Matches** bank lines to cashbook lines using ordered rules. Every match records the rule used, a confidence score and a plain-English explanation.
+2. **Batch matcher**: finds one bank line (for example a payroll run) that equals several cashbook lines added together, within a date window and with a safety cap so it cannot run away.
+3. **Statement**: builds the reconciliation statement (adjusted cashbook vs adjusted bank) in Excel, with a sign-off block (prepared by, reviewed by, date). A switch gives UK or US wording.
+4. **Exception triage**: classifies what is left (timing difference, missing bank charge, possible duplicate, transposed digits, reversed sign, direct debit, dishonoured cheque, bank interest), suggests journals and produces an ageing report.
 
-Every match will record the rule that produced it and a confidence score, so the result can be explained to an auditor.
+## Sample output
 
-## Status
+The statement before triage (two items on the bank side and three in the cashbook still unresolved):
 
-| Phase | What | Status |
-|---|---|---|
-| 1 | Project structure, money helpers, data models, UK/US terms config | Done |
-| 2 | Mock data generator with planted errors | Done |
-| 3 | Matching engine | Done |
-| 4 | Statement generator and Excel output | Done |
-| 5 | Batch payment matcher | Done |
-| 6 | Exception triage and ageing report | Done |
-| 7 | Tests and GitHub Actions | Done |
-| 8 | Documentation and release v0.1.0 | Planned |
+![Bank reconciliation statement](docs/statement_uk.png)
 
-## What exists today
+After posting the suggested journals, the books and the bank agree:
 
-- `money.py`: converts amounts to whole **integer pence** and back (12.34 is stored as 1234), so there are no floating-point rounding errors.
-- `models.py`: the `Transaction` and `Match` objects.
-- `config.py`: UK and US wording for the statement labels.
-- `generator.py`: writes mock bank and cashbook files (with planted errors and an answer key) to `data/sample/`. 
-- `loader.py`: reads the CSV files into `Transaction` objects.
-- `matcher.py`: pairs bank and cashbook lines one to one using ordered rules, recording the rule, a confidence score and a plain-English reason for every match.
-- `statement.py`: builds the two-sided bank reconciliation statement (UK or US wording), flags any difference between the two adjusted balances, and exports it to Excel with a sign-off block.
-- `batch.py`: finds several cashbook lines that add up to one bank line (payroll runs, BACS and ACH batches), within a date window and with safety caps so the search stays fast.
-- `triage.py`: explains every unmatched item (timing difference, missing bank charge, possible duplicate, transposed digits, reversed sign), with a confidence score, a plain-English reason and a suggested journal entry, and prints an ageing report of unreconciled items.
-- `tests/`: 34 automated pytest tests that check the matching, the batch matcher, the statement and Excel output, and the triage against the known answers in the mock data. GitHub Actions runs them on Python 3.10, 3.12 and 3.15 for every push.
+![Triage result](docs/triage_result.png)
 
-## How to run
+## Quick start
 
-Requires Python 3.10 or newer.
+Needs Python 3.10 or newer.
 
-```powershell
+```
 git clone https://github.com/deebamir/recon-statement.git
 cd recon-statement
 python -m venv .venv
-.venv\Scripts\Activate.ps1
-pip install -e .
-python -c "from recon_statement.money import to_pence, fmt; print(to_pence('12.34'), fmt(1234))"
+.venv\Scripts\activate        # on Mac/Linux: source .venv/bin/activate
+python -m pip install -e .
+python -m recon_statement.generator
+python -m recon_statement.cli --terms UK
+python -m recon_statement.triage
 ```
 
-The last line should print `1234 12.34`. On macOS or Linux, activate with `source .venv/bin/activate` instead.
+Run the tests:
+
+```
+python -m pip install pytest
+python -m pytest -q
+```
+
+### Command line options
+
+| Option | Meaning |
+| --- | --- |
+| `--bank` | Bank statement CSV |
+| `--cashbook` | Cashbook CSV |
+| `--balances` | Closing balances CSV |
+| `--terms` | `UK` or `US` wording |
+| `--period-end` | Statement date |
+| `--out` | Where to write the Excel file |
+
+Without options it uses the mock files in `data/sample/`. Use those files as the example of the CSV layout for your own data.
+
+## How matching works
+
+Rules run in order. Each bank line and cashbook line can be used once.
+
+| Rule | Confidence | Idea |
+| --- | --- | --- |
+| exact_amount_and_reference | 0.98 | Same amount and same reference |
+| amount_and_close_date | 0.70 | Same amount, dates close together |
+| batch_sum | 0.95 / 0.80 | One bank line equals several cashbook lines; higher if they share a reference |
+
+## Design decisions
+
+- **Money is integer pence, never floats**, so there are no rounding surprises.
+- **Sign convention**: money in is positive, money out is negative.
+- **UK/US wording lives in one config**, so adding another terminology is a small change.
+- **Every match is explainable**: rule, confidence and reason are stored.
+- **Safety caps** on the batch matcher (7 day window, 2 to 6 lines, limited candidates and tries).
 
 ## Project layout
 
 ```
-src/recon_statement/   the package
-tests/                 automated tests
+src/recon_statement/   the code (matcher, batch, statement, triage, cli)
+tests/                 pytest tests
 data/sample/           mock data
-docs/design.md         design decisions
+docs/                  design notes and screenshots
 ```
 
-## Design decisions
+## Honest limitations
 
-- **Money is integer pence.** Never floats.
-- **Sign convention:** money in is positive, money out is negative, on both the bank and cashbook sides.
-- **Terminology** is held in one config dictionary, so the logic never hardcodes UK or US wording.
-
-See `docs/design.md` for more.
-
-## Assumptions and limitations
-
-- Early-stage project: most features above are planned, not built.
 - Mock data only. It has not been tested on real bank files.
-- Single currency per reconciliation.
-- It is a learning and portfolio project, not accounting software, and does not replace professional judgement.
+- One currency, one bank account at a time.
+- Matching is rule based. It suggests, it does not decide: a human must review the matches and the journals.
+- Journals are suggestions only. Nothing is posted anywhere.
+- Not accounting software and not a substitute for professional judgement.
 
 ## Licence
 
-MIT. See [LICENSE](LICENSE).
+MIT. See `LICENSE`.
